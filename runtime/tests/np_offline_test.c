@@ -109,6 +109,18 @@ int main(void) {
 		check("the service state stays SIGNED_OUT", call("sceNpGetServiceState", STATE, 0) == 0 && *(uint32_t *)G(STATE) == 1);
 	}
 
+	/* GOD EATER 2 RAGE BURST: init/term and the other two comparisons, offline */
+	{
+		uint32_t A = 0x23000, B = 0x23100, O = 0x23200;
+		check("sceNpInit / sceNpTerm -> 0 offline", call("sceNpInit", 0, 0) == 0 && call("sceNpTerm", 0, 0) == 0);
+		call("sceNpManagerGetNpId", A, 0); memcpy(G(B), G(A), 0x24);
+		check("sceNpCmpOnlineId(same id) -> 0", call("sceNpCmpOnlineId", A, B) == 0);
+		*(uint32_t *)G(O) = 9; HleFn f = find("sceNpCmpNpIdInOrder"); memset(&cpu, 0, sizeof cpu); cpu.r[0] = A; cpu.r[1] = B; cpu.r[2] = O; if (f) f(&cpu);
+		check("sceNpCmpNpIdInOrder(same id) -> 0, order 0", f && cpu.r[0] == 0 && *(uint32_t *)G(O) == 0);
+		memcpy(G(B), "zzz", 4);
+		check("sceNpCmpOnlineId(another id) -> NOT_MATCH 0x80550609", call("sceNpCmpOnlineId", A, B) == 0x80550609u);
+	}
+
 	if (fails) { printf("%d FAILED\n", fails); return 1; }
 	printf("all passed\n");
 	return 0;

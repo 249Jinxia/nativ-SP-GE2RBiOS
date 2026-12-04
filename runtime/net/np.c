@@ -305,6 +305,32 @@ static void h_np_cmp_npid(Cpu *c) {
 	const int same = !strncmp((const char *)G(A0), (const char *)G(A1), 16) && !memcmp(G(A0 + 0x14), G(A1 + 0x14), 8);
 	RET(same ? 0 : 0x80550605u);
 }
+/* ---- SceNpCommon's other two comparisons, as the firmware's np_common has them: reserved[0] (+0x1c) is 1 in an id the
+ * system made; the platform's four bytes at +0x18 (none: np_common's default, "psp2") */
+#define NP_UTIL_INVALID_ARGUMENT 0x80550601u
+#define NP_UTIL_INVALID_NP_ID    0x80550605u
+#define NP_UTIL_NOT_MATCH        0x80550609u
+static int np_ids_ok(uint32_t a, uint32_t b) { return RD8(a + 0x1c) == 1 && RD8(b + 0x1c) == 1; }
+static void h_np_cmp_online_id(Cpu *c) {   /* (const SceNpId *, const SceNpId *): the online ids alone */
+	const uint32_t a = A0, b = A1;
+	if (!a || !b) { RET(NP_UTIL_INVALID_ARGUMENT); return; }
+	if (!np_ids_ok(a, b)) { RET(NP_UTIL_INVALID_NP_ID); return; }
+	RET(strncmp((const char *)G(a), (const char *)G(b), 16) ? NP_UTIL_NOT_MATCH : 0);
+}
+static int np_sign(int r) { return r < 0 ? -1 : r > 0; }
+static void h_np_cmp_np_id_in_order(Cpu *c) {   /* (const SceNpId *, const SceNpId *, int *order): -1, 0 or 1 */
+	const uint32_t a = A0, b = A1, out = A2;
+	if (!a || !b || !out) { RET(NP_UTIL_INVALID_ARGUMENT); return; }
+	if (!np_ids_ok(a, b)) { RET(NP_UTIL_INVALID_NP_ID); return; }
+	int r = np_sign(strncmp((const char *)G(a), (const char *)G(b), 16));
+	if (!r) r = np_sign(memcmp(G(a + 0x14), G(b + 0x14), 4));
+	if (!r && (RD8(a + 0x18) || RD8(b + 0x18))) {   /* the platform; an id without one is "psp2" (np_common's default) */
+		const void *pa = RD8(a + 0x18) ? (const void *)G(a + 0x18) : "psp2", *pb = RD8(b + 0x18) ? (const void *)G(b + 0x18) : "psp2";
+		r = np_sign(memcmp(pa, pb, 4));
+	}
+	WR32(out, (uint32_t)r);
+	RET(0);
+}
 static void h_np_one(Cpu *c) { RET(1); }
 const HleEntry hle_np[] = {
 	{"sceNpCmpNpId", h_np_cmp_npid},
@@ -353,7 +379,8 @@ static void h_np_off_check_callback(Cpu *c) {
  * the "not initialised" stubs (0x80550002), and Minecraft read a failed GetChatRestrictionFlag at its world start as "not
  * signed in to PSN" and asked for a sign-in an offline game doesn't need. The same identity as online's (np.c above). */
 const HleEntry hle_np_offline[] = {
-	{"sceNpCmpNpId", h_np_cmp_npid},
+	{"sceNpInit", h_np_zero}, {"sceNpTerm", h_np_zero},
+	{"sceNpCmpNpId", h_np_cmp_npid}, {"sceNpCmpOnlineId", h_np_cmp_online_id}, {"sceNpCmpNpIdInOrder", h_np_cmp_np_id_in_order},
 	{"sceNpManagerGetNpId", h_np_get_np_id}, {"sceNpManagerGetOnlineId", h_np_get_online_id}, {"sceNpManagerGetAccountRegion", h_np_region},
 	{"sceNpManagerGetContentRatingFlag", h_np_rating}, {"sceNpManagerGetChatRestrictionFlag", h_np_chat_restriction},
 	{"sceNpGetServiceState", h_np_off_state},
