@@ -2,8 +2,7 @@
 # Run workflow) with two direct download links:
 #   firmware.zip  with PSVUPDAT.PUP and PSP2UPDAT.PUP
 #   game.zip      with app/PCSE00789 (sce_sys/package/work.bin inside) and, if you have it, patch/PCSE00789
-# Results: the IPA as an artifact; the IPA and the data zips on a DRAFT release of this repository.
-# PRIVATE repositories only: the outputs are made from your game.
+# Results: the IPA and the data zips on a DRAFT release (only people with push access see it; do not publish it).
 name: build-ge2rb-ios
 on:
   workflow_dispatch:
@@ -42,11 +41,6 @@ jobs:
     env:
       ATIV_IOS_TOOLCHAIN: /Users/runner/toolchains/ativ-ios
     steps:
-      - name: private repository only
-        if: ${{ !github.event.repository.private }}
-        run: |
-          echo "::error::This repository is public. Make it private (Settings > General > Change visibility) and run again: the outputs are made from your game."
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - name: hide the links in the log
         run: |
@@ -122,13 +116,6 @@ jobs:
           .venv/bin/python -u dev/ios/build_ge2rb.py --firmware "$RUNNER_TEMP/in/firmware" --game "$RUNNER_TEMP/in/game" \
             --out dist --data "$DATA" --release "$TAG" ${extra[@]+"${extra[@]}"} 2>&1 | tee dist/build.log
           echo "Draft release: **$TAG** (repository page > Releases)" >> "$GITHUB_STEP_SUMMARY"
-      - name: IPA artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
-        with:
-          name: GE2RB-ipa
-          path: dist/GE2RB.ipa
-          if-no-files-found: error
-          retention-days: 3
       - name: build log artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
