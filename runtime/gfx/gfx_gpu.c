@@ -426,6 +426,13 @@ static int vk_fragment_stores;   /* a Vulkan device with fragmentStoresAndAtomic
  * Nativ's pipelines go through this -- Dear ImGui's too (build.py renames its call) */
 static int vk_depth_clip;
 static uint32_t vk_vendor_id;   /* the device's, from the Android probe below; 0: unknown, and on desktop (tex_caps.h) */
+#ifdef NATIV_IOS
+/* What Dear ImGui's backend sees as the device's shader formats (build.py renames its call): no METALLIB. Its header
+ * tests TARGET_OS_MAC first, which is 1 on iOS too, so it hands an iPhone the macOS 14 library ("This library format is
+ * not supported on this platform": an assert at the overlay's first frame); its iOS library wants iOS 18. Its MSL source
+ * compiles on every version. */
+SDL_GPUShaderFormat nativ_imgui_shader_formats(SDL_GPUDevice *device) { return SDL_GetGPUShaderFormats(device) & ~SDL_GPU_SHADERFORMAT_METALLIB; }
+#endif
 SDL_GPUGraphicsPipeline *gfx_pipeline_create(SDL_GPUDevice *device, const SDL_GPUGraphicsPipelineCreateInfo *info) {
 	SDL_GPUGraphicsPipelineCreateInfo ci = *info;
 	if (vk_depth_clip) ci.rasterizer_state.enable_depth_clip = true;

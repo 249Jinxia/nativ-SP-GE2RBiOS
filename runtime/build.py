@@ -276,6 +276,8 @@ def main(argv):
             # as released); its own object name, so an object cached from an earlier build isn't reused
             if os.path.isfile(o): os.remove(o)   # (every .o in this folder is linked)
             o = o[:-2] + "_nativ.o"; extra = ["-DSDL_CreateGPUGraphicsPipeline=gfx_pipeline_create"]
+            # iOS: its shaders from MSL source (gfx_gpu.c nativ_imgui_shader_formats)
+            if IOS: extra.append("-DSDL_GetGPUShaderFormats=nativ_imgui_shader_formats")
         if not os.path.isfile(o) or newer(s, o) or newer(os.path.join(RT, "ui", "overlay.h"), o) or (s.endswith("overlay.cpp") and newer(PROMPTS_H, o)) or stale_deps(o):
             work.append(deps_job([CXX, "-c"] + CXXFLAGS + extra, s, o, CXX))
     # spirv-cross (SPIRV-Cross's C API): only needed where SDL_GPU doesn't consume SPIR-V directly,
