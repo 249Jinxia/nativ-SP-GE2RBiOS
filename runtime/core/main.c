@@ -870,9 +870,18 @@ static void android_start(void) {
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 }
 #endif
+#ifdef NATIV_IOS
+#include <SDL3/SDL_main.h>   /* (UIKit's application first, then this main) */
+#include <SDL3/SDL_hints.h>
+#include "ios_app.h"
+#endif
 int main(int argc, char **argv) {
 #ifdef __ANDROID__
 	android_start();
+#endif
+#ifdef NATIV_IOS
+	nativ_ios_start(&argc, &argv);   /* the launcher: the data folder, session.log, launch.txt's arguments and settings */
+	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
 	builtin_env();
 	atexit(gaps_report);   /* GAPS-01: the GAPS line + table and gaps.json at the end of every run */

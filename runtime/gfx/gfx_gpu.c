@@ -226,6 +226,9 @@ static void *spirv_cross_to_msl(const uint32_t *words, uint32_t nwords, int is_f
 	 * see fetch_mode) becomes a `float4 ... [[color(0)]]` input read from tile memory -- is refused by spirv-cross
 	 * on macOS below it. The version is part of every shader's generated source: MSL_CACHE_MAGIC bumps with it */
 	spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, SPVC_MAKE_MSL_VERSION(2, 3, 0));
+#ifdef NATIV_IOS
+	spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_PLATFORM, SPVC_MSL_PLATFORM_IOS);   /* (the default is macOS) */
+#endif
 	spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_FRAMEBUFFER_FETCH_SUBPASS, SPVC_TRUE);
 	spvc_compiler_install_compiler_options(comp, opts);
 	SpvExecutionModel stage = is_fragment ? SpvExecutionModelFragment : SpvExecutionModelVertex;

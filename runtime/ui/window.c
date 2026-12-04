@@ -1230,7 +1230,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 	 * scripted test that cares what the window looks like */
 	{ char b[16]; settings_str("aspect", "fit", b, sizeof b);
 	  aspect_mode = !strcmp(b, "stretch") ? ASPECT_STRETCH : !strcmp(b, "fill") ? ASPECT_FILL : ASPECT_FIT; }   /* window_set_aspect also saves: read it in directly instead, nothing changed yet */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(NATIV_IOS)
 	SDL_SetWindowFullscreen(win, true);   /* (a device: the whole screen, the system bars hidden -- no window to have) */
 #else
 	{	const int fs = window_fullscreen_flag >= 0 ? window_fullscreen_flag : settings_int("fullscreen", 0);   /* (the game's --fullscreen / --windowed: this run only) */

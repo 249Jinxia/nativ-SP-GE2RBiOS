@@ -6,7 +6,7 @@
 #ifndef PLATFORM_DEFAULTS_H
 #define PLATFORM_DEFAULTS_H
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(NATIV_IOS)
 #define DEFAULT_ANISOTROPY 1
 #define DEFAULT_VULKAN_MAILBOX 0
 #else

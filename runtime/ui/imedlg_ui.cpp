@@ -8,6 +8,9 @@
 #include "imgui.h"
 #include "imgui_internal.h"   /* (ClearActiveID: a grid key edits the text while the field is being typed into) */
 #include "imedlg.h"
+#ifdef NATIV_IOS
+#include "ios_app.h"
+#endif
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -43,6 +46,13 @@ static bool any_down(void) {
 void imedlg_ui_build(float w, float hgt) {
 	char title[512]; uint32_t mx; int seq;
 	static char shown[IMEDLG_TEXT_MAX];
+#ifdef NATIV_IOS
+	/* the system's own keyboard instead of a drawn card (ios_app.m): shown once per dialog, taken down if the game aborts it */
+	(void)w; (void)hgt;
+	if (!imedlg_view(title, sizeof title, shown, sizeof shown, &mx, &seq)) { if (g_seq != -1) nativ_ios_ime_hide(); g_seq = -1; return; }
+	if (seq != g_seq) { nativ_ios_ime_hide(); g_seq = nativ_ios_ime_show(title, shown, mx) ? seq : -1; }
+	return;
+#endif
 	if (!imedlg_view(title, sizeof title, shown, sizeof shown, &mx, &seq)) { g_seq = -1; return; }
 	if (seq != g_seq) { g_seq = seq; snprintf(g_buf, sizeof g_buf, "%s", shown); g_max = mx; g_r = 1; g_c = 0; g_armed = false; g_shift = false; g_focus = true; }
 	if (!g_armed && !any_down()) g_armed = true;

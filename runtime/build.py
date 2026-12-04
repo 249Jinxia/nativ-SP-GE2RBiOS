@@ -108,6 +108,9 @@ def main(argv):
     ANDROID = {"android-arm64": "arm64-v8a", "android-x86_64": "x86_64"}.get(ENV.get("TARGET") or "")
     if ENV.get("TARGET", "").startswith("android") and not ANDROID: die(f"build: TARGET {ENV['TARGET']}: android-arm64 or android-x86_64")
     if ANDROID and HOSTED_WINDOWS: die("build: an Android build runs on Linux or WSL (runtime/platform/android/setup-toolchain.sh)")
+    # TARGET=ios: arm64 iPhone, iOS 15 and later, with the static libraries of runtime/platform/ios/setup-toolchain.sh
+    # (ATIV_IOS_TOOLCHAIN, default ~/toolchains/ativ-ios); the SDK from Xcode (ATIV_IOS_SDK overrides, CC too)
+    IOS = ENV.get("TARGET") == "ios"
     PROFILE, VERIFY = ENV.get("PROFILE"), ENV.get("VERIFY")
     # RECOMP_CPU: the processor the code is compiled for. native (the default when a machine builds for itself): its own,
     # every instruction it has. Each player compiles their own copy, so nothing has to run anywhere else; on x86-64 the
@@ -117,7 +120,7 @@ def main(argv):
     # RECOMP_CFLAGS: more code generation flags (experiments: -O3, -flto=thin). Each set keeps its own objects.
     # The objects are kept per processor, by the name the compiler resolves native to (apple-m4, znver5): an install moved
     # to another machine rebuilds rather than running instructions its processor may not have.
-    cross = (WIN and not HOSTED_WINDOWS) or bool(ANDROID)
+    cross = (WIN and not HOSTED_WINDOWS) or bool(ANDROID) or IOS
     cpu = "generic" if cross else (ENV.get("RECOMP_CPU") or "native")
     machine = platform.machine().lower()
     CPUFLAGS = [] if cpu == "generic" else [("-mcpu=" if machine in ("arm64", "aarch64") else "-march=") + cpu]
@@ -126,9 +129,21 @@ def main(argv):
     PLATFORM = [part("platform_posix")]
     exe = ".exe" if HOSTED_WINDOWS else ""
     CC, CXX = ENV.get("CC"), ENV.get("CXX")
-    LT = None if WIN or DARWIN or ANDROID else (ENV.get("ATIV_LINUX_TOOLCHAIN") or next((d for d in (os.path.join(ROOT, "toolchain"),) if os.path.isfile(os.path.join(d, "bin", "cc"))), None))
-    MT = (ENV.get("ATIV_MAC_TOOLCHAIN") or next((d for d in (os.path.join(ROOT, "toolchain"),) if os.path.isfile(os.path.join(d, "SDL3", "lib", "libSDL3.0.dylib"))), None)) if DARWIN and not WIN and not ANDROID else None
-    if ANDROID:
+    LT = None if WIN or DARWIN or ANDROID or IOS else (ENV.get("ATIV_LINUX_TOOLCHAIN") or next((d for d in (os.path.join(ROOT, "toolchain"),) if os.path.isfile(os.path.join(d, "bin", "cc"))), None))
+    MT = (ENV.get("ATIV_MAC_TOOLCHAIN") or next((d for d in (os.path.join(ROOT, "toolchain"),) if os.path.isfile(os.path.join(d, "SDL3", "lib", "libSDL3.0.dylib"))), None)) if DARWIN and not WIN and not ANDROID and not IOS else None
+    TFLAGS = []   # the target's own words, for every compile and the link
+    if IOS:
+        if VERIFY or PROFILE: die("VERIFY/PROFILE builds: not for iOS")
+        IT = ENV.get("ATIV_IOS_TOOLCHAIN") or os.path.join(os.path.expanduser("~"), "toolchains", "ativ-ios")
+        if not os.path.isfile(os.path.join(IT, "SDL3", "lib", "libSDL3.a")): die(f"no iOS toolchain at {IT}: run runtime/platform/ios/setup-toolchain.sh")
+        sdk = ENV.get("ATIV_IOS_SDK") or " ".join(out_of(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]))
+        if not os.path.isdir(sdk): die("no iPhoneOS SDK (Xcode, or ATIV_IOS_SDK)")
+        CC = CC or " ".join(out_of(["xcrun", "--sdk", "iphoneos", "-f", "clang"])); CXX = CXX or CC + "++"
+        TFLAGS = ["-target", "arm64-apple-ios15.0", "-isysroot", sdk]
+        FLAGS += TFLAGS + ["-DNATIV_IOS", "-I", os.path.join(RT, "platform", "ios")]
+        sdl_cflags = ["-I" + os.path.join(IT, "SDL3", "include")]
+        sdl_libs = [os.path.join(IT, "SDL3", "lib", "libSDL3.a"), "-Wl,-ObjC"]
+    elif ANDROID:
         AT = ENV.get("ATIV_ANDROID_TOOLCHAIN") or os.path.join(os.path.expanduser("~"), "toolchains", "ativ-android")
         AA = os.path.join(AT, ANDROID)
         if not os.path.isfile(os.path.join(AA, "SDL3", "lib", "libSDL3.so")): die(f"no Android toolchain for {ANDROID} at {AT}: run runtime/platform/android/setup-toolchain.sh")
@@ -174,7 +189,7 @@ def main(argv):
     CXX = CXX or ("clang++" if shutil.which("clang++") else "c++")
     tag = "" if not CPUFLAGS else "_" + (resolved_cpu(CC, CPUFLAGS[0]) if cpu == "native" else cpu)
     if extra: tag += "_" + hashlib.sha1(" ".join(extra).encode()).hexdigest()[:8]
-    OBJ = os.path.join(os.path.dirname(BASE), "obj" + ("_prof" if PROFILE else "") + ("_verify" if VERIFY else "") + ("_win" if WIN else "") + ("_android_" + ANDROID if ANDROID else "") + ("_lt" if LT else "") + ("_mt" if MT else "") + tag)
+    OBJ = os.path.join(os.path.dirname(BASE), "obj" + ("_prof" if PROFILE else "") + ("_verify" if VERIFY else "") + ("_win" if WIN else "") + ("_android_" + ANDROID if ANDROID else "") + ("_lt" if LT else "") + ("_mt" if MT else "") + ("_ios" if IOS else "") + tag)
     os.makedirs(OBJ, exist_ok=True)
     # PROFILE=1: compile the guest code with its per-instruction hook (the host's profiler); objects in obj_prof/
     if PROFILE: FLAGS.append("-DRECOMP_TRACE")
@@ -243,6 +258,7 @@ def main(argv):
     CXXFLAGS = ["-O2", "-std=c++17", "-w", "-I", IMGUI, "-I", os.path.join(IMGUI, "backends")] + INCLUDES + sdl_cflags
     if WIN: CXXFLAGS += ["-D_FILE_OFFSET_BITS=64", "-include", os.path.join(RT, "platform", "win32_compat.h")]
     if ANDROID: CXXFLAGS += ["-fPIC"]
+    if IOS: CXXFLAGS += TFLAGS + ["-DNATIV_IOS", "-I", os.path.join(RT, "platform", "ios")]
     imgui_srcs = [os.path.join(IMGUI, f) for f in ("imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp", os.path.join("backends", "imgui_impl_sdl3.cpp"), os.path.join("backends", "imgui_impl_sdlgpu3.cpp"))] + [os.path.join(RT, "ui", f) for f in ("overlay.cpp", "savedlg_ui.cpp", "imedlg_ui.cpp")]
     # the touch card's input icons (third_party/kenney-prompts/prompts.png) as bytes overlay.cpp includes: a game's binary
     # carries them, wherever it runs from
@@ -266,11 +282,13 @@ def main(argv):
     # i.e. on Metal (Mac); Vulkan (Linux/Windows) takes our SPIR-V as-is, no translation at runtime.
     SPIRV_CROSS = []
     SC = os.path.join(MT, "spirv-cross") if MT else None
-    if MT and os.path.isfile(os.path.join(SC, "lib", "libspirv-cross-c.a")):   # (the toolchain's static libraries, Homebrew's release)
+    if IOS: SC = os.path.join(IT, "spirv-cross")
+    if (MT or IOS) and os.path.isfile(os.path.join(SC, "lib", "libspirv-cross-c.a")):   # (the toolchain's static libraries, Homebrew's release)
         SPIRV_CROSS = ["-I" + os.path.join(SC, "include")] + [l for l in (os.path.join(SC, "lib", "libspirv-cross-" + n + ".a") for n in ("c", "msl", "glsl", "hlsl", "reflect", "cpp", "core", "util")) if os.path.isfile(l)] + ["-lc++"]
         FLAGS.append("-DRECOMP_SPIRV_CROSS")
         SPIRV_CROSS += [os.path.join(RT, "gfx", "mtl_archive.m"), "-framework", "Metal", "-framework", "Foundation"]
         FLAGS.append("-DRECOMP_MTL_ARCHIVE")
+    elif IOS: die(f"no SPIRV-Cross in {IT}")
     elif not WIN and DARWIN and not MT and pkg_exists("spirv-cross-c"):   # (a Windows build from a Mac: Vulkan's SPIR-V, no Metal)
         # pkg-config only has a .pc for the C shim (spirv-cross-c); the backends it calls into
         # (MSL/GLSL/HLSL/reflect/core/util/cpp) are separate static libs Homebrew doesn't give a .pc
@@ -285,12 +303,15 @@ def main(argv):
         FLAGS.append("-DRECOMP_MTL_ARCHIVE")
     # overlay.cpp + Dear ImGui are C++: cc (clang) won't pull its runtime in for object files alone, the
     # same reasoning as the spirv-cross block's own comment above
-    CXXLIB = ["-lc++"] if DARWIN or WIN or LT else ["-lstdc++"]   # (zig's libc++ for the install's toolchain)
+    CXXLIB = ["-lc++"] if DARWIN or WIN or LT or IOS else ["-lstdc++"]   # (zig's libc++ for the install's toolchain)
     if ANDROID: CXXLIB = ["-static-libstdc++"]   # (the NDK's libc++ linked in: nothing but libmain.so and libSDL3.so ship)
     # libavcodec (FFmpeg): the H.264 decoder behind sceAvcdec* (video.c) -- linked where pkg-config finds it
     # (Homebrew's ffmpeg, a Linux distribution's libavcodec-dev); without it movies fail to start, as before
     AVCODEC = []
-    if LT:   # the toolchain's static FFmpeg (H.264 and AAC decoders), as on Windows
+    if IOS:
+        FF = os.path.join(IT, "ffmpeg")
+        AVCODEC = ["-DRECOMP_AVCODEC", "-DRECOMP_RAWDEC", "-I" + os.path.join(FF, "include")] + [os.path.join(FF, "lib", n) for n in ("libnativ_rawdec.a", "libavcodec.a", "libavutil.a")]
+    elif LT:   # the toolchain's static FFmpeg (H.264 and AAC decoders), as on Windows
         if os.path.isfile(os.path.join(LT, "ffmpeg", "lib", "libavcodec.a")): AVCODEC = ["-DRECOMP_AVCODEC", "-I" + os.path.join(LT, "ffmpeg", "include"), os.path.join(LT, "ffmpeg", "lib", "libavcodec.a"), os.path.join(LT, "ffmpeg", "lib", "libavutil.a")]
         if AVCODEC and os.path.isfile(os.path.join(LT, "ffmpeg", "lib", "libnativ_rawdec.a")): AVCODEC[1:1] = ["-DRECOMP_RAWDEC"]; AVCODEC.insert(3, os.path.join(LT, "ffmpeg", "lib", "libnativ_rawdec.a"))   # (sceAudiodec AAC)
     elif MT:   # the Mac toolchain's static FFmpeg (H.264 and AAC decoders)
@@ -307,18 +328,24 @@ def main(argv):
         # the AAC decoder's raw-frame shim (runtime/platform/ffmpeg/rawdec.c, built by setup-toolchain.sh): sceAudiodec AAC
         if os.path.isfile(os.path.join(WT, "ffmpeg", "lib", "libnativ_rawdec.a")): AVCODEC[1:1] = ["-DRECOMP_RAWDEC"]; AVCODEC.insert(3, os.path.join(WT, "ffmpeg", "lib", "libnativ_rawdec.a"))
     # libcurl: SceHttp (http.c) -- a game's HTTPS to its own (or a community) server; without it the HTTP calls stay stubs
-    CURL = ["-DRECOMP_CURL"] + out_of(["pkg-config", "--cflags", "--libs", "libcurl"]) if not WIN and not LT and not MT and not ANDROID and pkg_exists("libcurl") else []   # (none in the Linux install's toolchain: stubs, as on Windows)
+    CURL = ["-DRECOMP_CURL"] + out_of(["pkg-config", "--cflags", "--libs", "libcurl"]) if not WIN and not LT and not MT and not ANDROID and not IOS and pkg_exists("libcurl") else []   # (none in the Linux install's toolchain: stubs, as on Windows)
     if MT: CURL = ["-DRECOMP_CURL", "-lcurl"]   # (macOS's own libcurl, its headers in the SDK)
     LIBS = ["-lm", "-lpthread", os.path.join(LT, "zlib", "lib", "libz.a") if LT else "-lz", "-ldl"]
     if WIN: LIBS = ["-L" + os.path.join(WT, "zlib", "lib"), "-lz", "-lpthread", "-lwinmm", "-lws2_32", "-static", "-Wl,--error-limit=0"]   # (ws2_32: net.c's sockets)   # Windows: libc++, libunwind and winpthreads linked in -- only SDL3.dll ships beside the .exe
     # Android: pthreads are in bionic's libc; a shared library that names every symbol it needs (--no-undefined: a missing
     # one fails here, not at the app's start), 16 KB pages (Android 15's devices)
     if ANDROID: LIBS = ["-lm", os.path.join(AA, "zlib", "lib", "libz.a"), "-ldl", "-llog", "-landroid", "-shared", "-Wl,--no-undefined", "-Wl,-z,max-page-size=16384", "-Wl,--error-limit=0"]
+    if IOS:
+        LIBS = ["-lm", "-lz"]
+        for fw in ("UIKit", "Foundation", "CoreFoundation", "CoreGraphics", "QuartzCore", "Metal", "AVFoundation", "AudioToolbox", "CoreAudio",
+                   "CoreBluetooth", "CoreHaptics", "CoreMedia", "CoreMotion", "CoreVideo", "GameController", "OpenGLES", "UniformTypeIdentifiers"):
+            LIBS += ["-framework", fw]
+        PLATFORM = PLATFORM + [os.path.join(RT, "platform", "ios", "ios_app.m")]
     # the game's RUN_ENV as the binary's defaults (vitarecomp build exports it; runtime/core/main.c builtin_env): no quotes or backslashes in it
     ENVDEF = [f'-DRECOMP_BUILTIN_ENV="{ENV["RECOMP_RUN_ENV"]}"'] if ENV.get("RECOMP_RUN_ENV") else []
     # the window's icon (window.c): the repository's assets/brand PNG, macOS's drawn on its own inset grid
     icon = os.path.join(ROOT, "assets", "brand", "png", "icon-" + ("macos-512" if DARWIN else "256") + ".png")
-    if not WIN and not ANDROID and os.path.isfile(icon): ENVDEF.append(f'-DRECOMP_ICON="{icon}"')
+    if not WIN and not ANDROID and not IOS and os.path.isfile(icon): ENVDEF.append(f'-DRECOMP_ICON="{icon}"')
     # the guest addresses the game's hooks use for this build of it (vitarecomp: the pack's GAME_ADDRS; hooks.c game_addr)
     if ENV.get("RECOMP_GAME_ADDRS"): ENVDEF.append(f'-DRECOMP_GAME_ADDRS="{ENV["RECOMP_GAME_ADDRS"]}"')
     host = [part(f) for f in (
@@ -347,7 +374,8 @@ def main(argv):
         rel = os.path.relpath(s, ROOT)
         name = rel.replace(os.sep, "__").replace("/", "__") if not rel.startswith("..") else os.path.basename(s) + "_" + hashlib.sha1(s.encode()).hexdigest()[:8]
         o = os.path.join(HOSTOBJ, os.path.splitext(name)[0] + ".o"); hobjs.append(o)
-        if not os.path.isfile(o) or newer(s, o) or stale_deps(o): work.append(deps_job([CC, "-c"] + hcflags, s, o, CC))
+        arc = ["-fobjc-arc"] if s.endswith("ios_app.m") else []
+        if not os.path.isfile(o) or newer(s, o) or stale_deps(o): work.append(deps_job([CC, "-c"] + hcflags + arc, s, o, CC))
 
     def compile_one(w):
         argv, s, o, cc, done = w
@@ -367,14 +395,14 @@ def main(argv):
     objs = sorted(glob.glob(os.path.join(glob.escape(OBJ), "*.o"))) + sorted(glob.glob(os.path.join(glob.escape(IMGUIOBJ), "*.o")))
     # (Linux links libm/pthread explicitly; zlib: PSARC archives) -- objects only: the code generation flags a link
     # needs (RECOMP_CFLAGS' -flto) and the libraries' link words
-    link = [CXX if ANDROID else CC] + CPUFLAGS + extra + ["-w"] + hobjs + lwords + objs + sdl_libs + CXXLIB + LIBS + ["-o", OUT]
+    link = [CXX if ANDROID else CC] + TFLAGS + (ENV.get("RECOMP_LDFLAGS") or "").split() + CPUFLAGS + extra + ["-w"] + hobjs + lwords + objs + sdl_libs + CXXLIB + LIBS + ["-o", OUT]
     if sum(len(a) + 3 for a in link) > 30000:   # (Windows' command line holds 32 KiB: a game with its on-demand modules --
         # LOAD_MODULES, ~90 modules' objects -- failed with WinError 206; the objects go into response files, in order)
         def rsp(name, args):
             p = f"{OUT}.{name}.rsp"
             with open(p, "w", newline="\n") as f: f.write("".join('"' + a.replace("\\", "/").replace('"', '\\"') + '"\n' for a in args))
             return "@" + p
-        link = [CXX if ANDROID else CC] + CPUFLAGS + extra + ["-w", rsp("game", hobjs)] + lwords + [rsp("runtime", objs)] + sdl_libs + CXXLIB + LIBS + ["-o", OUT]
+        link = [CXX if ANDROID else CC] + TFLAGS + (ENV.get("RECOMP_LDFLAGS") or "").split() + CPUFLAGS + extra + ["-w", rsp("game", hobjs)] + lwords + [rsp("runtime", objs)] + sdl_libs + CXXLIB + LIBS + ["-o", OUT]
     sys.stdout.flush()
     r = subprocess.run(link)
     if r.returncode: return r.returncode
