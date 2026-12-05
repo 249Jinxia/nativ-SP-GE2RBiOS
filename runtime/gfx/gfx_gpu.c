@@ -4305,7 +4305,12 @@ static int view_mode(uint32_t tgt_fmt, int tgt_kind, const GfxTexture *tex, uint
 		if (((tgt_fmt >> 20) & 3) == 1) { uint32_t z = swz[0]; swz[0] = swz[2]; swz[2] = z; }    /* compose the target and texture RGB/BGR orders */
 		return 0;
 	case 0x41000000u: return xb == 0x9a000000u ? 2 : -1;                                        /* U2F10F10F10 as U2F10F10F10 */
-	case 0x11000000u: return xb == 0x0c000000u ? 3 : xb == 0x0d000000u ? 4 : -1;                /* F32F32 as U8U8U8U8 / S8S8S8S8 bytes */
+	case 0x11000000u:                                                                          /* F32F32 as F32F32 (God Eater 2: Rage Burst draws its 960x544 scene into an F32F32 target and
+	                                                                                               * samples it as an F32F32 texture every frame): the texture's (r, g, 0, 1) are the target's two words.
+	                                                                                               * Without a view the whole target came down to guest memory and was decoded again (40-55 ms a frame
+	                                                                                               * on an Apple A11). RECOMP_GPU_NO_F32_VIEW=1: the guest-memory path again (an A/B check) */
+		if (xb == 0x1e000000u && !getenv("RECOMP_GPU_NO_F32_VIEW")) { *tex_bpp = 8; swz[0] = 0; swz[1] = 1; swz[2] = 4; swz[3] = 5; return 0; }
+		return xb == 0x0c000000u ? 3 : xb == 0x0d000000u ? 4 : -1;                              /* F32F32 as U8U8U8U8 / S8S8S8S8 bytes */
 	case 0x00000000u: return xb == 0x0c000000u && view_swz_u8x4(tgt_fmt, swz) ? 0 : -1;       /* U8U8U8U8 as U8U8U8U8 (a sub-rectangle; the exact case binds the target
 	                                                                                               * itself), any target swizzle: the selectors composed with the bytes it
 	                                                                                               * stores (view_swz.h). ABGR only before: an A8R8G8B8 atlas read as
