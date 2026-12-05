@@ -2,7 +2,7 @@ NAME = "GOD EATER 2 RAGE BURST"
 REGION = "US"
 ELF = "eboot.bin.elf"
 ##
-FUNCTION_SEEDS = "0xc50002f6:thumb 0xc500031a:thumb 0xc500033e:thumb 0xc5000362:thumb 0x8108e130:thumb 0x8103ed52:thumb 0xc40002f6:thumb 0xc400033e:thumb 0xc4000362:thumb 0xc400031a:thumb"
+FUNCTION_SEEDS = "0xc50002f6:thumb 0xc500031a:thumb 0xc500033e:thumb 0xc5000362:thumb 0x8108e130:thumb 0x8103ed52:thumb 0xc40002f6:thumb 0xc400033e:thumb 0xc4000362:thumb 0xc400031a:thumb 0x8104188c:thumb"
 MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libsceavplayer libSceJson libpgf libscemp4"
 ##
 LOAD_MODULES = "bin/*.self modules_psvita/*.suprx"

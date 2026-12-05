@@ -405,6 +405,16 @@ static void h_patch_volumes(Cpu *c) {   /* (patch, SceNgsVolumeMatrix*: float m[
 	RET(0);
 }
 
+/* (patch, output channel, input channel, float volume): one cell of the patch's matrix. The float comes in r3 (the Vita's soft-float
+ * calling convention). GOD EATER 2 Rage Burst sets its music and voice levels one cell at a time. */
+static void h_patch_volume(Cpu *c) {
+	Patch *p = patch_of(A0);
+	if (!p) { RET(0x804a0005u); return; }
+	float f; uint32_t w = A3; memcpy(&f, &w, 4);
+	p->vol[A1 & 1][A2 & 1] = f;
+	RET(0);
+}
+
 /* RECOMP_NGS_VO_LOG=1: a timeline of dialogue voices (DEF_SCREAM_AT9) for lip-sync root-causing --
  * play/keyoff/kill, the first granule that produced audible samples, and every GetStateData poll
  * with its caller (c->r[14]) and the SceNgsPlayerStates fields the game reads. GetStateData can be
@@ -1285,7 +1295,7 @@ const HleEntry hle_ngs[] = {
 	{"sceNgsVoiceDefGetReverbBuss", h_def_reverb}, {"sceNgsVoiceDefGetScreamVoice", h_def_scream},
 	{"sceNgsVoiceDefGetScreamAtrac9Voice", h_def_scream_at9}, {"sceNgsVoiceDefGetCompressorBuss", h_def_compressor},
 	{"sceNgsVoiceDefGetCompressorSideChainBuss", h_def_sidechain},
-	{"sceNgsVoiceDefGetAtrac9Voice", h_def_at9}, {"sceNgsVoiceDefGetTemplate1", h_def_template1},
+	{"sceNgsVoiceDefGetAtrac9Voice", h_def_at9}, {"sceNgsVoiceDefGetSimpleAtrac9Voice", h_def_at9},   /* (GOD EATER 2: its ATRAC9 player is module 0 as the others') */ {"sceNgsVoiceDefGetTemplate1", h_def_template1},
 	{"sceNgsVoiceDefGetDelayBuss", h_def_effect_bus}, {"sceNgsVoiceDefGetDistortionBuss", h_def_effect_bus},
 	{"sceNgsVoiceDefGetMixerBuss", h_def_effect_bus}, {"sceNgsVoiceDefGetEqBuss", h_def_effect_bus},
 	{"sceNgsVoiceDefGetPitchShiftBuss", h_def_effect_bus},
@@ -1297,7 +1307,8 @@ const HleEntry hle_ngs[] = {
 	{"sceNgsRackGetRequiredMemorySize", h_rack_mem}, {"sceNgsRackInit", h_rack_init}, {"sceNgsRackRelease", h_ok},
 	{"sceNgsRackGetVoiceHandle", h_rack_voice},
 	{"sceNgsPatchCreateRouting", h_patch_create}, {"sceNgsPatchRemoveRouting", h_patch_remove}, {"sceNgsVoiceGetOutputPatch", h_voice_output_patch},
-	{"sceNgsVoicePatchSetVolumesMatrix", h_patch_volumes},
+	{"sceNgsVoicePatchSetVolumesMatrix", h_patch_volumes}, {"sceNgsVoicePatchSetVolume", h_patch_volume},
+	{"sceNgsSystemLock", h_ok}, {"sceNgsSystemUnlock", h_ok},   /* (the host mixes on its own thread: nothing to hold off) */
 	{"sceNgsVoicePlay", h_voice_play}, {"sceNgsVoiceKill", h_voice_kill}, {"sceNgsVoicePause", h_voice_pause},
 	{"sceNgsVoiceKeyOff", h_voice_keyoff},   /* key-off = release and stop, then the finished callback: stubbed, a keyed-off voice stayed "playing" and a sound system that waits for a voice to stop before reusing it (Unit 13 polls GetStateData 100K times a session; Killzone frees its voice in the finished callback) never got a free voice -- a silent gun */
 	{"sceNgsVoiceResume", h_voice_resume}, {"sceNgsVoiceBypassModule", h_voice_bypass}, {"sceNgsVoiceGetInfo", h_voice_info},
