@@ -56,3 +56,7 @@ GOD EATER 2 RAGE BURST (PCSE00789, US) - สิ่งที่แก้จนเ
 - gfx: F16 แบบ lean (PackHalf2x16) ปิดบน iOS (nativ-SP ตรวจแล้วเฉพาะ Apple silicon ไม่ใช่ A11)
        เปิดได้ด้วย RECOMP_GPU_F16_LEAN=1
 - pack: RUN_ENV เพิ่ม RECOMP_GFX_COVERAGE=gfx_coverage.json เพื่อเก็บข้อมูล format ที่ยังไม่รองรับ
+
+[ge2rb-full, 2026-12-05]
+- เสียง: patch routing ใช้ช่องที่ลบแล้วซ้ำ + PatchSetVolume อ่าน float จาก s0 -> เสียงกลับมาปกติ (ผู้ใช้ยืนยัน)
+- ภาพสีฟ้าทั้งฉาก: ต้นเหตุคือปิด lean-F16 บน iOS (build 5ea2613 ปิด view แล้วก็ยังฟ้า) -> เปิด lean-F16 บน iOS กลับ (RECOMP_GPU_F16_LEAN=0 เพื่อปิด) และเปิด F32F32 view เป็นค่าเริ่มต้น (RECOMP_GPU_NO_F32_VIEW=1 เพื่อปิด)

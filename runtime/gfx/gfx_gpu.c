@@ -723,7 +723,7 @@ static int fetch_mode(void) {
 		{	/* the lean F16 conversion: verified bit-exact on Apple silicon's GPU only (usse_spirv.c); RECOMP_GPU_F16_LEAN=0 for the old form.
 			 * Not on iOS: it was not verified on iPhone GPUs such as the A11, so the masked conversion stays there unless RECOMP_GPU_F16_LEAN=1 */
 			const char *l = getenv("RECOMP_GPU_F16_LEAN");
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+#if defined(__APPLE__) && defined(__aarch64__)   /* iOS too: with the lean form off on an A11 GE2 rendered blue (2026-12-05 build 5ea2613) */
 			usse_spirv_set_f16_lean(msl && !(l && *l == '0'));
 #else
 			usse_spirv_set_f16_lean(l && *l == '1');
@@ -4311,7 +4311,7 @@ static int view_mode(uint32_t tgt_fmt, int tgt_kind, const GfxTexture *tex, uint
 	                                                                                               * Without a view the whole target came down to guest memory and was decoded again (40-55 ms a frame
 	                                                                                               * on an Apple A11). The view pass copies the words with a texel read and a component select (no arithmetic), so
 	                                                                                               * the data words GE2 keeps there (NaN as floats) go through as they are. RECOMP_GPU_NO_F32_VIEW=1: the guest-memory path (an A/B check) */
-		if (xb == 0x1e000000u && getenv("RECOMP_GPU_F32_VIEW")) { *tex_bpp = 8; swz[0] = 0; swz[1] = 1; swz[2] = 4; swz[3] = 5; return 0; }
+		if (xb == 0x1e000000u && !getenv("RECOMP_GPU_NO_F32_VIEW")) { *tex_bpp = 8; swz[0] = 0; swz[1] = 1; swz[2] = 4; swz[3] = 5; return 0; }
 		return xb == 0x0c000000u ? 3 : xb == 0x0d000000u ? 4 : -1;                              /* F32F32 as U8U8U8U8 / S8S8S8S8 bytes */
 	case 0x00000000u: return xb == 0x0c000000u && view_swz_u8x4(tgt_fmt, swz) ? 0 : -1;       /* U8U8U8U8 as U8U8U8U8 (a sub-rectangle; the exact case binds the target
 	                                                                                               * itself), any target swizzle: the selectors composed with the bytes it
