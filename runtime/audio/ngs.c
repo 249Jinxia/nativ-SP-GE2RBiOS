@@ -372,13 +372,25 @@ static void h_rack_voice(Cpu *c) { uint32_t n = RD32(A0); WR32(A2, A1 < n ? RD32
 /* ---- patches: (SceNgsPatchSetupInfo*: source voice, output index, sub index, destination, input index, *patch) */
 static void h_patch_create(Cpu *c) {
 	pthread_mutex_lock(&lock);
-	Patch *p = &patches[npatches < 1024 ? npatches++ : 1023];
-	p->src = RD32(A0); p->dst = RD32(A0 + 12); p->input = RD32(A0 + 16);
+	/* a removed patch's slot is taken again, and routing the same output again replaces the old patch: the table only grew before,
+	 * and past 1024 every new patch landed in the last slot, so the game's next remove left voices routed nowhere (silence;
+	 * golden abyss / Need for Speed found the same) */
+	const uint32_t src = RD32(A0); const int32_t out = (int32_t)RD32(A0 + 4);
+	int32_t sub;
 	{	/* (HLE-PORT-01) SceNgsPatchSetupInfo's source output (+4) and slot (+8; -1: the first free one) */
-		HleNgsPatchSrc ps[1024]; int n = (int)(p - patches);
+		HleNgsPatchSrc ps[1024]; int n = npatches < 1024 ? npatches : 1024;
 		for (int k = 0; k < n; k++) ps[k] = (HleNgsPatchSrc){patches[k].src, patches[k].out, patches[k].sub, patches[k].active};
-		p->out = (int32_t)RD32(A0 + 4); p->sub = hle_ngs_patch_sub(ps, n, p->src, p->out, (int32_t)RD32(A0 + 8));
+		sub = hle_ngs_patch_sub(ps, n, src, out, (int32_t)RD32(A0 + 8));
 	}
+	int k = -1, freek = -1;
+	for (int i = 0; i < npatches && k < 0; i++) {
+		if (patches[i].active && patches[i].src == src && patches[i].out == out && patches[i].sub == sub) k = i;
+		else if (!patches[i].active && freek < 0) freek = i;
+	}
+	if (k < 0) k = freek >= 0 ? freek : npatches < 1024 ? npatches++ : -1;
+	if (k < 0) { pthread_mutex_unlock(&lock); RET(0x804a0005u); return; }
+	Patch *p = &patches[k];
+	p->src = src; p->out = out; p->sub = sub; p->dst = RD32(A0 + 12); p->input = RD32(A0 + 16);
 	p->vol[0][0] = p->vol[1][1] = 1; p->vol[0][1] = p->vol[1][0] = 0; p->active = 1;
 	pthread_mutex_unlock(&lock);
 	dump_setup();
@@ -405,12 +417,13 @@ static void h_patch_volumes(Cpu *c) {   /* (patch, SceNgsVolumeMatrix*: float m[
 	RET(0);
 }
 
-/* (patch, output channel, input channel, float volume): one cell of the patch's matrix. The float comes in r3 (the Vita's soft-float
- * calling convention). GOD EATER 2 Rage Burst sets its music and voice levels one cell at a time. */
+/* (patch, output channel, input channel, float volume): one cell of the patch's matrix. The float comes in s0 (hard-float ABI). GOD EATER 2 Rage Burst sets its music and voice levels one cell at a time. */
 static void h_patch_volume(Cpu *c) {
 	Patch *p = patch_of(A0);
 	if (!p) { RET(0x804a0005u); return; }
-	float f; uint32_t w = A3; memcpy(&f, &w, 4);
+	/* the Vita's ABI is hard-float: the float argument is in s0 (r3 holds nothing of it) */
+	float f = c->vfp.f[0];
+	if (!(f == f) || f > 64.f || f < -64.f) { RET(0); return; }   /* not a gain: leave the cell alone */
 	p->vol[A1 & 1][A2 & 1] = f;
 	RET(0);
 }
