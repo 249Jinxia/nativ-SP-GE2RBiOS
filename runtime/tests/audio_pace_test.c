@@ -26,16 +26,18 @@ static int margin_rule(int depth, int buf, int dev) {
 }
 
 /* the number of silence top-ups in `seconds` after the start (time in 1/48000 s steps) */
-static long simulate(int buf_frames, int dev_frames, int seconds) {
+static long simulate(int buf_frames, int dev_frames, int seconds, int reserve_ms, int stall_ms) {
 	const int frame = 4, rate = 48000, extra = 65 * rate / 1000 * frame;
 	int buf = buf_frames * frame, dev = dev_frames * frame, margin = margin_rule(1, buf, dev);
+	margin = audio_pace_reserve(margin, dev, reserve_ms * rate / 1000 * frame);
 	long q = extra + buf, pads = 0;
 	int poll = rate / 1000;   /* the producer looks every 1 ms */
 	for (long t = 0; t < (long)seconds * rate; t++) {
 		if (t % dev_frames == 0) { q -= dev; if (q < 0) q = 0; }   /* the device's pull */
-		if (t % poll == 0) {
+		if (t % poll == 0 && (!stall_ms || t < rate || t % (rate / 4) >= stall_ms * rate / 1000)) {
 			while (q <= margin + extra) {   /* the game hands over buffers until the pacing holds it */
-				if (q < extra) { if (t >= rate / 10) pads++; q = extra; }   /* (counted after the first 100 ms: the start pads up to the delay by design) */
+				int pad = audio_pace_padding((int)q, extra, frame, reserve_ms != 0);
+				if (pad) { if (t >= rate / 10) pads++; q += pad; }   /* (counted after the first 100 ms: the start pads up to the delay by design) */
 				q += buf;
 			}
 		}
@@ -45,14 +47,17 @@ static long simulate(int buf_frames, int dev_frames, int seconds) {
 
 int main(void) {
 	long p;
-	p = simulate(256, 480, 10);
+	p = simulate(256, 480, 10, 0, 0);
 	printf("     (256-sample buffers, 480-frame device: %ld silence inserts in 10 s)\n", p);
 	check("256-sample port on a 480-frame device: no silence inserted", p == 0);
-	check("1024-sample port on a 480-frame device: no silence inserted", simulate(1024, 480, 10) == 0);
-	check("256-sample port on a 256-frame device: no silence inserted", simulate(256, 256, 10) == 0);
+	check("1024-sample port on a 480-frame device: no silence inserted", simulate(1024, 480, 10, 0, 0) == 0);
+	check("256-sample port on a 256-frame device: no silence inserted", simulate(256, 256, 10, 0, 0) == 0);
 	check("margin with an unknown device size (0) is depth x buffer", audio_pace_margin(1, 1024, 0) == 1024 && audio_pace_margin(2, 1024, 0) == 2048);
 	check("margin covers one device buffer plus one game buffer", audio_pace_margin(1, 1024, 1920) == 2944);
 	check("a deeper queue setting still wins when larger", audio_pace_margin(4, 4096, 1920) == 16384);
+	check("repeated producer stalls splice silence into the old queue", simulate(256, 480, 10, 0, 24) > 0);
+	check("reserve plays queued PCM through repeated producer stalls", simulate(256, 480, 10, 24, 24) == 0);
+	check("empty queue is re-primed even with reserve enabled", audio_pace_padding(0, 12480, 4, 1) == 12480);
 	if (fails) { printf("%d checks FAILED\n", fails); return 1; }
 	printf("all passed\n");
 	return 0;

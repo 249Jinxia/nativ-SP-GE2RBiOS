@@ -6,6 +6,7 @@
  * Documents/ge2rb, files that came in pieces (.partNNN) are joined, and the result is checked against the manifests.
  */
 #import <UIKit/UIKit.h>
+#import <Metal/Metal.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -15,6 +16,11 @@
 #include <string.h>
 #include "imedlg.h"
 #include "ios_app.h"
+
+int nativ_ios_float32_filtering(void) {
+	/* SDL's Metal backend uses the system's default device on iOS. */
+	return MTLCreateSystemDefaultDevice().supports32BitFloatFiltering;
+}
 
 static NSString *docsDir(void) { return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject; }
 static NSString *dataDir(void) { return [docsDir() stringByAppendingPathComponent:@"ge2rb"]; }

@@ -14,4 +14,17 @@ static inline int audio_pace_margin(int depth, int buffer_bytes, int device_byte
 	if (m < device_bytes + buffer_bytes) m = device_bytes + buffer_bytes;
 	return m;
 }
+/* Optional jitter reserve for titles that miss producer deadlines. SDL pulls a whole device
+ * buffer at once. Keep at least three pulls or the requested minimum, in the port's own bytes. */
+static inline int audio_pace_reserve(int margin, int device_bytes, int minimum_bytes) {
+	if (!minimum_bytes) return margin;
+	if (margin < 3 * device_bytes) margin = 3 * device_bytes;
+	return margin < minimum_bytes ? minimum_bytes : margin;
+}
+/* With a reserve, a late producer can spend it without splicing silence into queued PCM.
+ * Prime again when the queue is empty; stable rate playback refills the reserve as calls resume. */
+static inline int audio_pace_padding(int queued, int delay, int frame_bytes, int use_reserve) {
+	return queued >= 0 && queued < delay && (!use_reserve || queued == 0)
+	       ? (delay - queued) / frame_bytes * frame_bytes : 0;
+}
 #endif

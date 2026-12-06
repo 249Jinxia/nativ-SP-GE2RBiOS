@@ -18,6 +18,9 @@
  * topology through the translator's gl_VertexIndex-only vertex-fetch model.
  */
 #include <SDL3/SDL.h>
+#ifdef NATIV_IOS
+#include "ios_app.h"
+#endif
 #include "gpulock.h"   /* every SDL submit/fence call below is the locked one: Homebrew SDL 3.4.16's Metal fence race, see that header */
 #include "gaps.h"   /* GAPS-01 */
 #include "target_scale.h"   /* RECOMP_TARGET_SCALE's rules (UC-LAMP: factor 0) */
@@ -1720,7 +1723,7 @@ decode:
 	if (!e->tex) {
 		SDL_GPUTextureCreateInfo tci = { .type = cube ? SDL_GPU_TEXTURETYPE_2D_ARRAY : SDL_GPU_TEXTURETYPE_2D, .format = wide ? SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
 			.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = t->width, .height = t->height, .layer_count_or_depth = (Uint32)layers, .num_levels = (Uint32)levels, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
-		e->tex = SDL_CreateGPUTexture(gpu(), &tci);
+		e->tex = SDL_CreateGPUTexture(gpu(), &tci); e->vfmt = tci.format;
 		if (!e->tex) { fprintf(stderr, "    gpu: texture %ux%u fmt %#x layout %d: SDL_CreateGPUTexture failed: %s\n", t->width, t->height, t->format, e->layout, SDL_GetError()); return; }
 	}
 	{	/* through the staging ring: each level decoded straight into it */
@@ -4306,11 +4309,8 @@ static int view_mode(uint32_t tgt_fmt, int tgt_kind, const GfxTexture *tex, uint
 		if (((tgt_fmt >> 20) & 3) == 1) { uint32_t z = swz[0]; swz[0] = swz[2]; swz[2] = z; }    /* compose the target and texture RGB/BGR orders */
 		return 0;
 	case 0x41000000u: return xb == 0x9a000000u ? 2 : -1;                                        /* U2F10F10F10 as U2F10F10F10 */
-	case 0x11000000u:                                                                          /* F32F32 as F32F32 (God Eater 2: Rage Burst draws its 960x544 scene into an F32F32 target and
-	                                                                                               * samples it as an F32F32 texture every frame): the texture's (r, g, 0, 1) are the target's two words.
-	                                                                                               * Without a view the whole target came down to guest memory and was decoded again (40-55 ms a frame
-	                                                                                               * on an Apple A11). The view pass copies the words with a texel read and a component select (no arithmetic), so
-	                                                                                               * the data words GE2 keeps there (NaN as floats) go through as they are. RECOMP_GPU_NO_F32_VIEW=1: the guest-memory path (an A/B check). On: the 30 FPS of build ee4a4c6; its blue came from lean F16 being off, not from this view */
+	case 0x11000000u:  /* F32F32 as F32F32: GE2RB samples its scene every frame; avoid downloading it.
+	                   * If the whole matching RG32 target can be bound as-is, target_view skips this pass too. */
 		if (xb == 0x1e000000u && !getenv("RECOMP_GPU_NO_F32_VIEW")) { *tex_bpp = 8; swz[0] = 0; swz[1] = 1; swz[2] = 4; swz[3] = 5; return 0; }
 		return xb == 0x0c000000u ? 3 : xb == 0x0d000000u ? 4 : -1;                              /* F32F32 as U8U8U8U8 / S8S8S8S8 bytes */
 	case 0x00000000u: return xb == 0x0c000000u && view_swz_u8x4(tgt_fmt, swz) ? 0 : -1;       /* U8U8U8U8 as U8U8U8U8 (a sub-rectangle; the exact case binds the target
@@ -4481,6 +4481,17 @@ static TexEntry *target_view(const GfxTexture *tex, TargetEntry **exact) {
 	const int snap2 = snap && scene_snap == 2 && best == scene_entry && best->snap && !dbest;   /* the starting pixels in the GPU snapshot */
 	if (snap && !snap2) { if (scene_snap == 2) snap_to_guest(scene_entry); goto guest; }
 	if (best && !dbest && gfx_texture_levels(tex) > 1 && !no_views()) { TexEntry *mv = mip_view(tex, best, snap2 ? best->snap : 0, snap2 ? best->snap_gen : 0); if (mv) return mv; }   /* every level a GPU target (the transfer chain's) */
+	/* The whole linear F32F32 scene already has the requested (r,g,0,1) layout in RG32F.
+	 * Bind finished scenes directly: one less fullscreen pass and no extra float write of the packed words. */
+	if (best && best != scene_entry && (!dbest || best->gen > dbest->gen) &&
+	    best->kind == TK_F32 && (best->format & 0xF1800000u) == 0x11000000u &&
+	    best->type == 0 && ((tex->u_mode >> 4) & 3) == 0 &&
+	    (tex->format & 0xFF007FFFu) == 0x1e000000u && gfx_texture_levels(tex) == 1 &&
+	    best->addr == tex->data && best->width == tex->width && best->height == tex->height &&
+	    (tex->width & 7u) == 0 && f32_rg() && !no_views() &&
+	    !getenv("RECOMP_GPU_NO_F32_VIEW") && !getenv("RECOMP_GPU_DEBUG_NO_RTT")) {
+		*exact = best; return 0;
+	}
 	if (ex && scene_read != SCENE_READ_LIVE && !snap2 && (!dbest || best->gen > dbest->gen) && !getenv("RECOMP_GPU_DEBUG_NO_RTT")) {
 		if (best == scene_entry) batch_flush("scene target sampled");   /* sampled while it is the attachment (undefined either way): at least after the draws before it */
 		*exact = best; return 0;
@@ -4629,9 +4640,24 @@ static void bind_unit(const GfxTexture *tex, int unit, SDL_GPUTextureSamplerBind
 	/* RECOMP_GPU_SPRITE_NEAREST=1: a sprite quad's units point-sampled -- above 1x, the Vita's own 1x look exactly (each
 	 * texel a block): no filtering across a layer's edge, so a face's eye and mouth layers meet the face with no hairline */
 	static int sp_near = -1; if (sp_near < 0) sp_near = getenv("RECOMP_GPU_SPRITE_NEAREST") != 0;
-	const int mnf = tex && g_sprite_clamp && sp_near ? 0 : tex ? tex->min_filter : 0, mgf = tex && g_sprite_clamp && sp_near ? 0 : tex ? tex->mag_filter : 0;
-	b->sampler = te ? tex_sampler(te, mnf, mgf, um, vm, (int)GFX_TEX_MIP_LINEAR(tex->format))
-	                : tex_sampler(&textures[0], tex ? tex->min_filter : 0, tex ? tex->mag_filter : 0, tex ? (tex->u_mode & 15) : 2, tex ? (tex->v_mode & 15) : 2, tex ? (int)GFX_TEX_MIP_LINEAR(tex->format) : 0);
+	int mnf = tex && g_sprite_clamp && sp_near ? 0 : tex ? tex->min_filter : 0, mgf = tex && g_sprite_clamp && sp_near ? 0 : tex ? tex->mag_filter : 0;
+	if (!te) {   /* keep the original filtering of directly bound targets */
+		mnf = tex ? tex->min_filter : 0; mgf = tex ? tex->mag_filter : 0;
+	}
+	int miplin = tex ? (int)GFX_TEX_MIP_LINEAR(tex->format) : 0;
+#ifdef NATIV_IOS
+	if (mnf || mgf || miplin) {
+		SDL_GPUTextureFormat fmt = src_target ? kind_format(src_target->kind) : te && !te->rep ? te->vfmt : SDL_GPU_TEXTUREFORMAT_INVALID;
+		if (fmt == SDL_GPU_TEXTUREFORMAT_R32_FLOAT || fmt == SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT || fmt == SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT) {
+			static int filter32 = -1;
+			if (filter32 < 0) filter32 = nativ_ios_float32_filtering();
+			if (!filter32) mnf = mgf = miplin = 0;   /* keep the float data on GPU, with a supported sampler */
+		}
+	}
+#endif
+	b->sampler = tex_sampler(te ? te : &textures[0], mnf, mgf,
+	                         te ? um : tex ? tex->u_mode & 15 : 2,
+	                         te ? vm : tex ? tex->v_mode & 15 : 2, miplin);
 }
 /* ---------------------------------------------------------------- the draw batch
  * A scene's draws go to the GPU together: gfx_gpu_draw packs each draw's vertex records and indices

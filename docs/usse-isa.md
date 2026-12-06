@@ -614,7 +614,9 @@ Formats:
   results are clamped to ≥ −1 (C10 to ≥ −2). Float → integer clamps to [0,1] for unsigned, [−1,1]
   for signed and [−2,2] for C10, multiplies by the same constant and rounds to nearest.
 - **Raw conversions** (`scale = 0`): plain value conversion (`(float)int`, float → int
-  truncation).
+  truncation). VPCK to U8/S8/U16/S16 saturates to the destination range before truncating
+  and converts NaN to zero. This follows the observed GE2RB postprocessing fix in
+  [Vita3K #4220](https://github.com/Vita3K/Vita3K/pull/4220) and Vita3K-Plus's narrow integer conversion.
 
 Swizzle channels can be literal constants: **0 → 0.0, 1 → 1.0, 2 → 2.0, H → 0.5** (for integer
 types, the same numbers as integers, with 0.5 truncating to 0).
@@ -1542,7 +1544,7 @@ Mnemonic: `VPCK<dest><src>`, e.g. VPCKU8F32 = float → unorm8 packing; VPCKF32U
 **Operation:** for each destination component *i* enabled in `dest_mask`:
 `dest[i] = convert(src[sel(i)])`. `convert` is:
 - int → float: normalized if `scale` = 1 (§2.5: ÷255 for U8, etc.), raw if 0
-- float → int: normalized (clamp, ×255, round) if `scale` = 1, raw truncating conversion if 0
+- float → int: normalized (clamp, ×255, round) if `scale` = 1, raw truncating conversion if 0 (§2.5)
 - float → float, int → int: value conversion (F32↔F16 rounding; integer width change)
 
 The destination is written in its packed form (§2.5). For example, VPCKU8F32 with mask xyzw writes

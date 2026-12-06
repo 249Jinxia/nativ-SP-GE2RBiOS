@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+int nativ_ios_float32_filtering(void);
 /* shows the launcher and returns once the player pressed Play: the working directory is the game's data folder,
  * stderr goes to session.log there, launch.txt's settings are in the environment and argc/argv are the game's */
 void nativ_ios_start(int *argc, char ***argv);

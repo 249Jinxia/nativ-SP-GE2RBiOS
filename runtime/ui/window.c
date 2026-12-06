@@ -648,6 +648,7 @@ void *window_handle(void) { return win; }
  * by the sound card as on the hardware */
 static SDL_AudioStream *streams[8];
 static uint32_t afreq[8], achan[8];
+static int areserve_bytes[8];
 static int adev_frames[8];   /* each port's device buffer, in the port's sample frames (0: unknown -- the pacing keeps its old margin) */
 static int nstreams;   /* slots ever used; a slot below it with no stream was released (audio_close) */
 static int av_applied[8];   /* (defined with its initialiser below, at the A/V sync) */
@@ -664,6 +665,7 @@ int audio_open(uint32_t freq, uint32_t channels, uint32_t samples) {
 	SDL_AudioStream *s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, 0, 0);
 	if (!s) { fprintf(stderr, "    audio: no playback device (%s, driver %s): the game runs silent\n", SDL_GetError(), SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none"); return 0; }
 	SDL_ResumeAudioStreamDevice(s);
+	adev_frames[slot] = 0;
 	{	/* the device the stream landed on: its real buffer (the hint is a request) -- the pacing keeps one ahead (audio_pace.h) */
 		SDL_AudioSpec ds; int frames = 0;
 		if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(s), &ds, &frames)) {
@@ -672,6 +674,10 @@ int audio_open(uint32_t freq, uint32_t channels, uint32_t samples) {
 			if (getenv("RECOMP_AUDIO_PAD_LOG")) fprintf(stderr, "    audio device for port %d: %d Hz, %d ch, %d sample frames per buffer\n", slot + 1, ds.freq, ds.channels, frames);
 		}
 	}
+	const char *reserve = getenv("RECOMP_AUDIO_RESERVE_MS");
+	long ms = reserve ? strtol(reserve, NULL, 10) : 0;
+	ms = ms < 0 ? 0 : ms > 100 ? 100 : ms;
+	areserve_bytes[slot] = (int)((uint64_t)freq * ms / 1000) * (int)channels * 2;
 	streams[slot] = s; afreq[slot] = freq; achan[slot] = channels; av_applied[slot] = -1;
 	if (slot == nstreams) nstreams++;
 	return slot + 1;   /* 1-based handle; 0 means "failed to open" to callers */
@@ -727,7 +733,10 @@ void audio_output(int dev, const void *buf, uint32_t bytes) {
 	 * one arrives was about to run (or just ran) dry -- the best this path can tell about an
 	 * underrun without deeper SDL hooks, counted cumulatively across the run */
 	static uint32_t underruns;
-	if (SDL_GetAudioStreamQueued(s) < (int)bytes) underruns++;
+	const int q = SDL_GetAudioStreamQueued(s), frame = (int)achan[dev - 1] * 2;
+	if (q >= 0 && q < (int)bytes) underruns++;
+	const int device_frames = adev_frames[dev - 1];
+	const int reserve_bytes = areserve_bytes[dev - 1];
 	/* the master volume (settings "volume" 0..1, the menu's slider; RECOMP_VOLUME wins): the port's
 	 * gain, set when it changes */
 	static float applied[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
@@ -737,25 +746,26 @@ void audio_output(int dev, const void *buf, uint32_t bytes) {
 	/* the audio delay: av_auto_delay's measured A/V sync (plus settings.ini's "audio_sync_trim_ms" fine-tune),
 	 * that much audio held in the port's queue beyond the pacing depth, so everything the game hands over
 	 * reaches the speakers that much later while the game's own timing (the buffers it has handed over)
-	 * is unchanged. The queue is topped up with silence when it holds less (the delay rose, or the port
-	 * ran dry); a lower delay drains through the pacing wait below. (A fixed delay, settings
+	 * is unchanged. Normally a shortfall is padded with silence. With the jitter reserve enabled,
+	 * let the queue spend that reserve and refill it with game audio, padding only an empty queue.
+	 * A lower delay drains through the pacing wait below. (A fixed delay, settings
 	 * "audio_delay_ms" / RECOMP_AUDIO_DELAY_MS, was removed 2026-10-15: the dialogue running ahead of the
 	 * lips it was set to hide was NGS reporting a stereo voice's samples at half the hardware's count --
 	 * ngs.c h_voice_state -- and a fixed number went stale with every fix.) */
 	int extra = 0;
-	{	int frame = (int)achan[dev - 1] * 2, q = SDL_GetAudioStreamQueued(s);
+	{
 		static int dev_frames = -1; if (dev_frames < 0) dev_frames = getenv("RECOMP_AUDIO_FRAMES") ? atoi(getenv("RECOMP_AUDIO_FRAMES")) : 256;
 		{	/* this port's own latency for the new buffer, our delay excluded (av_auto_delay) */
 			float bpms = (float)afreq[dev - 1] / 1000.0f * (float)frame, held = av_applied[dev - 1] > 0 ? (float)av_applied[dev - 1] * bpms : 0;
 			float lat = ((float)q - held) / bpms; if (lat < 0) lat = 0;
-			lat += (float)dev_frames * 1000.0f / (float)afreq[dev - 1];
+			lat += (float)(device_frames > 0 ? device_frames : dev_frames) * 1000.0f / (float)afreq[dev - 1];
 			av_audio_ms[dev - 1] += (lat - av_audio_ms[dev - 1]) * 0.05f;
 		}
 		int dms = av_auto_delay(dev - 1);
 		extra = (int)((uint64_t)dms * afreq[dev - 1] / 1000) * frame;
-		if (extra && q < extra) {
-			static uint8_t zero[8192];
-			int padded = (extra - q) / frame * frame;
+		int padded = audio_pace_padding(q, extra, frame, reserve_bytes != 0);
+		if (padded) {
+			static const uint8_t zero[8192];
 			for (int pad = padded; pad > 0;) { int n = pad < (int)sizeof zero ? pad : (int)sizeof zero; SDL_PutAudioStreamData(s, zero, n); pad -= n; }
 			/* RECOMP_AUDIO_PAD_LOG=1: how often silence goes in between a port's buffers, and how much (each one is an audible gap) */
 			static int padlog = -1; if (padlog < 0) padlog = getenv("RECOMP_AUDIO_PAD_LOG") != 0;
@@ -785,7 +795,9 @@ void audio_output(int dev, const void *buf, uint32_t bytes) {
 	static int depth = -1;
 	if (depth < 0) { depth = getenv("RECOMP_AUDIO_QUEUE") ? atoi(getenv("RECOMP_AUDIO_QUEUE")) : settings_int("audio_buffers", 1); if (depth < 1) depth = 1; if (depth > 4) depth = 4; }
 	/* and at least one device buffer (its real size) plus one of these ahead: audio_pace.h */
-	int margin = audio_pace_margin(depth, (int)bytes, adev_frames[dev - 1] * (int)achan[dev - 1] * 2);
+	int device_bytes = device_frames * frame;
+	int margin = audio_pace_margin(depth, (int)bytes, device_bytes);
+	margin = audio_pace_reserve(margin, device_bytes, reserve_bytes);
 	if (SDL_GetAudioStreamQueued(s) > margin + extra) {
 		int b = sched_block_begin();
 		while (SDL_GetAudioStreamQueued(s) > margin + extra) SDL_Delay(1);

@@ -84,6 +84,14 @@ static uint64_t vbw(int f, int reps, Opd d, Opd s1, Opd s2) {
 	return w;
 }
 
+/* VPCK.F32 to narrow integer, scale=0: SA pair through SA pair+1, packed into TEMP. */
+static uint64_t vpck_raw(int fmt, int dst, int src, int mask) {
+	return 8ull << 59 | 6ull << 41 | (uint64_t)fmt << 38 | (uint64_t)mask << 34 |
+	       3ull << 30 | 3ull << 28 | (uint64_t)dst << 21 |
+	       3ull << 19 | 1ull << 16 | 2ull << 14 | (uint64_t)(src / 2) << 8 |
+	       (uint64_t)(src / 2 + 1) << 1;
+}
+
 /* ---- module inspection: OpVariable (59) by storage class ---- */
 static void count_vars(const SpirvModule *m, int *function, int *private_) {
 	*function = *private_ = 0;
@@ -270,6 +278,7 @@ typedef struct {
 	const char *name; uint64_t w[8]; int n;
 	int want_split[4];   /* TEMP, PA, O, FPINTERNAL with the split on: 1 Function variables, 0 an array */
 	int lerp;            /* translate as the blend-lerp variant (fetch mode 4: the program twice, colour 0 then 1) */
+	const uint32_t *expected;   /* optional oracle independent of the interpreter */
 } Prog;
 
 static void interp(UsseProgram *p, const uint32_t sa[256], uint32_t pre, uint32_t out[4]) {
@@ -290,6 +299,10 @@ int main(void) {
 	for (int k = 4; k < 8; k++) sa[k] = 0x00001111u * (uint32_t)(k - 3);                   /* small mantissa masks to XOR */
 	sa[8] = 0x00000F0Fu; sa[9] = 0x000F0F00u; sa[10] = 0xFFFFF0FFu; sa[11] = 0xFFFF0FFFu;
 	sa[20] = 3; sa[21] = 1;   /* the index registers' runtime values */
+	const float pack_floats[] = {300.75f, -1.75f, 25.875f, 0.0f, INFINITY, -INFINITY, NAN, 0.0f, 70000.0f, 0.0f, -40000.0f};
+	memcpy(sa + 24, pack_floats, sizeof pack_floats);
+	sa[40] = 0x3f000000u;   /* keep the packed words in the mantissa of finite colours */
+	const uint32_t packed[] = {0x3f1900ffu, 0x3f00807fu, 0x3f00ffffu, 0x3f008000u};
 	const Prog progs[] = {
 		{"no INDEXED (TEMP, O, FPINTERNAL, PA)", {
 			vbw(OR, 4, TEMP(0), SA(0), IMM(0)),          /* r0..3 = sa0..3 */
@@ -297,25 +310,35 @@ int main(void) {
 			vbw(OR, 2, FPI(0), OUT(4), IMM(0)),          /* i0, i1 (words 0 and 4) = o4, o5 */
 			vbw(OR, 2, PA(8), FPI(0), IMM(0x10)),        /* pa8, pa9 = i0, i1 | 0x10 */
 			vbw(AND, 2, PA(10), OUT(6), SA(10)),         /* pa10, pa11 = o6, o7 & sa10, sa11 */
-		}, 5, {1, 1, 1, 1}, 0},
+		}, 5, {1, 1, 1, 1}, 0, NULL},
 		{"INDEXED1 TEMP read (idx1 from SA)", {
 			vbw(OR, 16, TEMP(0), SA(0), IMM(0)),         /* r0..15 = sa0..15 */
 			vbw(OR, 1, IDXREG(1), SA(20), IMM(0)),       /* idx1 = sa20 (3) */
 			vbw(OR, 4, PA(8), IDX1_SRC(0, 2), IMM(0)),   /* pa8..11 = r[idx1*2 + 2 ..] = r8..11 */
-		}, 3, {0, 1, 1, 1}, 0},
+		}, 3, {0, 1, 1, 1}, 0, NULL},
 		{"INDEXED2 O write (idx2 from SA)", {
 			vbw(OR, 8, TEMP(0), SA(0), IMM(0)),          /* r0..7 = sa0..7 */
 			vbw(OR, 1, IDXREG(2), SA(21), IMM(0)),       /* idx2 = sa21 (1) */
 			vbw(XOR, 4, IDX2_DST(1, 4), TEMP(0), SA(4)), /* o[idx2*2 + 4 ..] = o6..9 = r0..3 ^ sa4..7 */
 			vbw(OR, 4, PA(8), OUT(6), IMM(0)),           /* pa8..11 = o6..9 */
-		}, 4, {1, 1, 0, 1}, 0},
+		}, 4, {1, 1, 0, 1}, 0, NULL},
 		{"blend-lerp variant (two runs, split words restored)", {
 			vbw(OR, 4, TEMP(0), PA(8), TEMP(5)),         /* r0..3 = the colour register (preloaded 0, then 1.0) | r5..8 (still 0) */
 			vbw(XOR, 4, OUT(0), TEMP(0), SA(4)),         /* o0..3 = r ^ sa4..7 */
 			vbw(OR, 4, PA(8), OUT(0), IMM(0)),           /* the colour = o0..3 */
 			vbw(OR, 4, TEMP(5), SA(0), IMM(0)),          /* r5..8 = sa0..3, after they were read: a second run that did not
 			                                              * restore them would OR these bits into its colour */
-		}, 4, {1, 1, 1, 1}, 1},
+		}, 4, {1, 1, 1, 1}, 1, NULL},
+		{"raw VPCK clamps U8/S8/U16/S16, truncates fractions, and maps NaN to zero", {
+			vpck_raw(0, 0, 24, 7),
+			vpck_raw(1, 1, 28, 7),
+			vpck_raw(3, 2, 32, 1),
+			vpck_raw(4, 3, 34, 1),
+			vbw(OR, 1, PA(8),  TEMP(0), SA(40)),
+			vbw(OR, 1, PA(9),  TEMP(1), SA(40)),
+			vbw(OR, 1, PA(10), TEMP(2), SA(40)),
+			vbw(OR, 1, PA(11), TEMP(3), SA(40)),
+		}, 8, {1, 1, 1, 1}, 0, packed},
 	};
 #ifdef USSE_REGSPLIT_VK
 	int vk = vk_init();
@@ -332,7 +355,11 @@ int main(void) {
 				float k = 0; for (int c = 0; c < 3; c++) k += f_of(y[c]) - f_of(x[c]);
 				float a = 1.0f - k * (1.0f / 3.0f);
 				want[0] = x[0]; want[1] = x[1]; want[2] = x[2]; memcpy(&want[3], &a, 4);
-			} else interp(p, sa, 0, want);
+		} else interp(p, sa, 0, want);
+			if (pr->expected) {
+				ck(!memcmp(want, pr->expected, sizeof want), pr->name);
+				memcpy(want, pr->expected, sizeof want);
+			}
 			usse_program_free(p);
 		}
 		uint32_t got[2][4]; int ran[2] = {0, 0};
